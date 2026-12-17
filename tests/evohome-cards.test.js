@@ -114,6 +114,52 @@ describe("evohome-zone-card", () => {
     expect(card._localTemp).toBe(21.5);
   });
 
+  it("uses the live target instead of a stale native switchpoint, even before expanding", () => {
+    const state = makeState();
+    state.attributes.temperature = 21.5;
+    state.attributes.status.setpoint_status.target_heat_temperature = 21.5;
+    state.attributes.status.setpoints.this_sp_temp = 18;
+    const card = createCard(state, { entity: "climate.living_room", compact: true });
+
+    expect(card.shadowRoot.querySelector(".compact-target .val").textContent).toBe("21.5");
+    card.shadowRoot.getElementById("compact-expand").click();
+    expect(card.shadowRoot.querySelector(".target-temp-value").textContent).toBe("21.5°C");
+    card.shadowRoot.getElementById("temp-up").click();
+    expect(card.shadowRoot.querySelector(".target-temp-value").textContent).toBe("22.0°C");
+  });
+
+  it("updates the schedule summary from companion changes without replacing an active override", () => {
+    const state = makeState();
+    state.attributes.status.setpoint_status.setpoint_mode = "TemporaryOverride";
+    state.attributes.status.setpoint_status.target_heat_temperature = 23;
+    const entity = "climate.living_room";
+    const companion = "climate.living_room_tcc";
+    const card = createCard(null, { entity, schedule_entity: companion });
+    const hass = makeHass(state);
+    hass.callService.mockResolvedValue({ response: {} });
+    card.hass = hass;
+    const summary = () => card.shadowRoot.querySelector(".schedule-line").textContent;
+    expect(summary()).toContain("21° scheduled");
+    expect(summary()).toContain("19°");
+
+    card.hass = {
+      ...hass,
+      states: {
+        ...hass.states,
+        [companion]: {
+          state: "heat",
+          attributes: {
+            this_switchpoint: { temperature: 21.5 },
+            next_switchpoint: { from: "2026-02-28T00:00:00Z", temperature: 20 },
+          },
+        },
+      },
+    };
+    expect(summary()).toContain("21.5° scheduled");
+    expect(summary()).toContain("20°");
+    expect(card.shadowRoot.querySelector(".target-temp-value").textContent).toBe("23.0°C");
+  });
+
   it("keeps draft values when temporary override call fails", async () => {
     const consoleErr = vi.spyOn(console, "error").mockImplementation(() => {});
     const card = createCard(makeState());

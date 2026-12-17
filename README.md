@@ -126,6 +126,8 @@ schedule_entity: climate.living_room_tcc  # Replace with the actual companion en
 
 Expand a room to see the selected day's schedule on a color-coded 24-hour timeline, with temperatures inside the bar. Hover over or focus a segment for its exact time range, including any carryover from the previous day.
 
+The target temperature shows the room's live setpoint. When the companion is configured and available, the schedule summary uses its current and next switchpoints.
+
 Use the day dropdown and **Edit schedule** to set **1–6 temperature changes per day**. Times are local to the Evohome system, in 10-minute increments, and temperatures are in °C. **Copy to other days** preselects all six other days; uncheck any you want to keep unchanged. Copying replaces only the selected days in the draft. **Save week** writes the schedule to Evohome, where it runs even when Home Assistant is offline. **Discard** leaves the controller's schedule unchanged. Saving a schedule does not clear an active override.
 
 ## Zone Card Full Config YAML

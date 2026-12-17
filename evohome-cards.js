@@ -83,6 +83,8 @@ class EvohomeZoneCard extends HTMLElement {
 
     var oldState = oldHass.states[this._config.entity];
     var newState = hass.states[this._config.entity];
+    var scheduleEntity = this._config.schedule_entity;
+    var scheduleChanged = scheduleEntity && oldHass.states[scheduleEntity] !== hass.states[scheduleEntity];
 
     if (oldState !== newState) {
       if (!this._dirty) {
@@ -111,9 +113,8 @@ class EvohomeZoneCard extends HTMLElement {
           }
         }
       }
-
-      this._render();
     }
+    if (oldState !== newState || scheduleChanged) this._render();
   }
 
   _tempColor(temp) {
@@ -171,6 +172,11 @@ class EvohomeZoneCard extends HTMLElement {
     var setpointStatus = status.setpoint_status || {};
     var tempStatus = status.temperature_status || {};
     var faults = status.activeFaults || [];
+    var companion = this._hass.states[this._config.schedule_entity];
+    var companionAttrs = companion?.state !== "unavailable" && companion?.state !== "unknown"
+      ? companion?.attributes : null;
+    var thisSwitchpoint = companionAttrs?.this_switchpoint;
+    var nextSwitchpoint = companionAttrs?.next_switchpoint;
 
     return {
       friendlyName: this._config.name || attrs.friendly_name || "Zone",
@@ -180,10 +186,9 @@ class EvohomeZoneCard extends HTMLElement {
       hvacMode: entity.state,
       minTemp: attrs.min_temp || 5,
       maxTemp: attrs.max_temp || 35,
-      thisSpFrom: setpoints.this_sp_from,
-      thisSpTemp: setpoints.this_sp_temp,
-      nextSpFrom: setpoints.next_sp_from,
-      nextSpTemp: setpoints.next_sp_temp,
+      thisSpTemp: thisSwitchpoint?.temperature ?? setpoints.this_sp_temp,
+      nextSpFrom: nextSwitchpoint?.from ?? setpoints.next_sp_from,
+      nextSpTemp: nextSwitchpoint?.temperature ?? setpoints.next_sp_temp,
       setpointMode: setpointStatus.setpoint_mode || "FollowSchedule",
       targetHeatTemp: setpointStatus.target_heat_temperature,
       overrideUntil: setpointStatus.until || null,
@@ -258,11 +263,10 @@ class EvohomeZoneCard extends HTMLElement {
 
   _getEffectiveTarget(status) {
     if (this._isOverride(status)) {
-      return status.targetHeatTemp !== undefined ? status.targetHeatTemp : status.targetTemp;
+      return status.targetHeatTemp ?? status.targetTemp;
     }
-    return status.thisSpTemp !== undefined && status.thisSpTemp !== null
-      ? status.thisSpTemp
-      : status.targetTemp;
+    // The native integration's schedule cache can lag behind its live target.
+    return status.targetTemp ?? status.targetHeatTemp ?? status.thisSpTemp;
   }
 
   _handleTempChange(delta) {
