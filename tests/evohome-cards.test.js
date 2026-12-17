@@ -344,6 +344,48 @@ describe("evohome-zone-card", () => {
     expect(card.getCardSize()).toBe(4);
   });
 
+  it.each(["FollowSchedule", "TemporaryOverride"])("discards unsaved temperature edits in %s without changing the active mode", (mode) => {
+    const state = makeState();
+    state.attributes.status.setpoint_status.setpoint_mode = mode;
+    const card = createCard(state, { entity: "climate.living_room", compact: true });
+    const get = (id) => card.shadowRoot.getElementById(id);
+    get("compact-expand").click();
+    get("temp-up").click();
+    get("custom-dur-btn").click();
+    const hours = get("custom-hours");
+    hours.value = "2";
+    hours.dispatchEvent(new Event("change"));
+    expect(card.shadowRoot.querySelector(".target-temp-value").textContent).toBe("21.5°C");
+    expect(card.shadowRoot.querySelector(".header.collapsible")).toBeNull();
+
+    get("discard-override-btn").click();
+    expect(card._hass.callService).not.toHaveBeenCalled();
+    expect(get("discard-override-btn")).toBeNull();
+    expect(Boolean(get("cancel-btn"))).toBe(mode === "TemporaryOverride");
+    expect(card.shadowRoot.querySelector(".target-temp-value").textContent).toBe("21.0°C");
+    card.shadowRoot.querySelector(".header.collapsible").click();
+    expect(get("compact-expand")).not.toBeNull();
+  });
+
+  it.each([
+    ["FollowSchedule", "schedule", "Schedule", "mdi:calendar-clock"],
+    ["TemporaryOverride", "override", "Override", "mdi:timer-outline"],
+    ["PermanentOverride", "permanent", "Permanent", "mdi:lock-outline"],
+  ])("shows an accessible, color-coded icon in both views for %s", (status, mode, label, icon) => {
+    const state = makeState();
+    state.attributes.status.setpoint_status.setpoint_mode = status;
+    const card = createCard(state, { entity: "climate.living_room", compact: true });
+    const verifyBadge = () => {
+      const badge = card.shadowRoot.querySelector(`.mode-badge.${mode}`);
+      expect(badge.getAttribute("aria-label")).toBe(label);
+      expect(badge.textContent).toBe("");
+      expect(badge.querySelector("ha-icon").getAttribute("icon")).toBe(icon);
+    };
+    verifyBadge();
+    card.shadowRoot.getElementById("compact-expand").click();
+    verifyBadge();
+  });
+
   it("wires key click interactions through rendered controls", () => {
     const card = createCard(makeState(), {
       entity: "climate.living_room",

@@ -60,7 +60,7 @@ class EvohomeZoneCard extends HTMLElement {
     };
     this._schedule = {
       day: null, saved: null, draft: null, busy: null, error: "",
-      attempted: false, missing: false, notice: "",
+      attempted: false, missing: false, notice: "", copyDays: null,
     };
     this._localTemp = null;
     this._durationMins = 60;
@@ -406,6 +406,14 @@ class EvohomeZoneCard extends HTMLElement {
       }.bind(this));
   }
 
+  _discardOverrideDraft() {
+    this._localTemp = null;
+    this._durationMins = 60;
+    this._showCustomDuration = false;
+    this._dirty = false;
+    this._render();
+  }
+
   _toggleHvac() {
     var entity = this._getEntity();
     if (!entity || !this._hass) return;
@@ -542,6 +550,7 @@ class EvohomeZoneCard extends HTMLElement {
       await this._hass.callService("evohome_tcc", "set_schedule", { schedule }, target, false);
       state.saved = this._schedulePoints(schedule);
       state.draft = null;
+      state.copyDays = null;
       state.missing = false;
       state.notice = "Schedule saved.";
     } catch (error) {
@@ -560,19 +569,17 @@ class EvohomeZoneCard extends HTMLElement {
     }
     var minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
     var bars = "";
-    var labels = "";
     points.forEach(({ time, temp, carry }, i) => {
       var end = points[i + 1]?.time || "24:00";
       var span = minutes(end) - minutes(time);
       var color = this._tempColor(temp);
-      var label = time + " \u00B7 " + temp + "\u00B0C" + (carry ? " (carryover)" : "");
-      bars += '<div class="schedule-segment" style="flex:' + span + ';background:' + color +
-        '" title="' + time + "\u2013" + end + ": " + temp + '\u00B0C"></div>';
-      labels += '<li style="border-color:' + color + '">' + label + "</li>";
+      var temperature = temp + "\u00B0C";
+      var label = time + "\u2013" + end + ": " + temperature + (carry ? " (carryover)" : "");
+      bars += '<div class="schedule-segment" id="schedule-segment-' + i + '" role="img" tabindex="0" style="flex:' + span + ';background:' + color +
+        '" aria-label="' + label + '"><span aria-hidden="true">' + temperature + "</span></div>";
     });
-    return '<div class="schedule-timeline" aria-hidden="true"><div class="schedule-track">' +
-      bars + '</div><div class="schedule-axis"><span>00:00</span><span>12:00</span><span>24:00</span></div></div>' +
-      '<ul class="schedule-labels" aria-label="Scheduled temperatures">' + labels + "</ul>";
+    return '<div class="schedule-timeline" role="group" aria-label="Scheduled temperatures"><div class="schedule-track">' +
+      bars + '</div><div class="schedule-axis" aria-hidden="true"><span>00:00</span><span>12:00</span><span>24:00</span></div></div>';
   }
 
   _renderSchedule(focusId) {
@@ -607,6 +614,8 @@ class EvohomeZoneCard extends HTMLElement {
       });
       buttons = '<button class="dur-btn" id="schedule-add"' +
         (points.length >= EVOHOME_MAX_SWITCHPOINTS ? " disabled" : "") + '>Add change</button>' +
+        '<button class="dur-btn" id="schedule-copy" aria-expanded="' + Boolean(state.copyDays) +
+        '" aria-controls="schedule-copy-options">Copy to other days</button>' +
         '<button class="dur-btn active" id="schedule-save">Save week</button>' +
         '<button class="dur-btn" id="schedule-discard">Discard</button>';
     } else {
@@ -618,14 +627,32 @@ class EvohomeZoneCard extends HTMLElement {
       }
       if (state.error) buttons += '<button class="dur-btn" id="schedule-retry">Retry</button>';
     }
+    var copyOptions = "";
+    if (state.draft && !state.busy) {
+      copyOptions = '<fieldset id="schedule-copy-options"' + (state.copyDays ? "" : " hidden") +
+        '><legend>Replace schedules with ' + EVOHOME_SCHEDULE_DAYS[day] + '\'s changes</legend>' +
+        '<div class="schedule-copy-days">' + EVOHOME_SCHEDULE_DAYS.map((name, i) =>
+          i === day ? "" : '<label><input type="checkbox" id="schedule-copy-day-' + i + '" data-copy-day="' + i +
+            '"' + (state.copyDays?.has(i) ? " checked" : "") + '> ' + name + "</label>"
+        ).join("") + '</div><button class="dur-btn" id="schedule-copy-apply"' +
+        (!state.copyDays?.size ? " disabled" : "") + '>Copy to selected days</button></fieldset>';
+    }
     panel.innerHTML = '<div class="schedule-heading"><strong>Weekly schedule</strong>' + daySelect + "</div>" +
       content + (state.error ? '<p role="alert">' + this._escapeHtml(state.error) + "</p>" : "") +
       (state.notice ? '<p role="status">' + state.notice + "</p>" : "") +
-      '<div class="schedule-actions">' + buttons + "</div>";
+      '<div class="schedule-actions">' + buttons + "</div>" + copyOptions;
 
     panel.onchange = (event) => {
+      var copyDay = event.target.dataset.copyDay;
+      if (copyDay !== undefined && state.copyDays) {
+        if (event.target.checked) state.copyDays.add(Number(copyDay));
+        else state.copyDays.delete(Number(copyDay));
+        this.shadowRoot.getElementById("schedule-copy-apply").disabled = !state.copyDays.size;
+        return;
+      }
       if (event.target.id !== "schedule-day") return;
       state.day = Number(event.target.value);
+      state.copyDays = null;
       state.notice = "";
       this._renderSchedule();
     };
@@ -648,7 +675,21 @@ class EvohomeZoneCard extends HTMLElement {
         nextFocus = "schedule-time-0";
       } else if (button.id === "schedule-discard") {
         state.draft = null;
+        state.copyDays = null;
         nextFocus = "schedule-edit";
+      } else if (button.id === "schedule-copy") {
+        state.copyDays = state.copyDays ? null : new Set(
+          EVOHOME_SCHEDULE_DAYS.map((_, i) => i).filter((i) => i !== state.day)
+        );
+        if (state.copyDays) nextFocus = "schedule-copy-day-" + state.copyDays.values().next().value;
+      } else if (button.id === "schedule-copy-apply" && state.copyDays?.size) {
+        for (var destination of state.copyDays) {
+          state.draft[destination] = state.draft[state.day].map((point) => ({ ...point }));
+        }
+        state.copyDays = null;
+        state.error = "";
+        state.notice = "Copied to selected days. Save week to apply.";
+        return this._renderSchedule("schedule-copy");
       } else if (button.id === "schedule-add") {
         state.draft[state.day].push({ time: "", temp: "" });
         nextFocus = "schedule-time-" + (state.draft[state.day].length - 1);
@@ -722,6 +763,8 @@ class EvohomeZoneCard extends HTMLElement {
       ".mode-badge.override { background:var(--evo-orange); color:white; }",
       ".mode-badge.permanent { background:var(--evo-red); color:white; }",
       ".mode-badge.off { background:var(--evo-grey); color:white; }",
+      ".mode-badge[role=img] { display:inline-flex; align-items:center; padding:3px 6px; }",
+      ".mode-badge ha-icon { --mdc-icon-size:16px; }",
       ".hvac-toggle { cursor:pointer; background:none; border:1px solid var(--divider); border-radius:8px; padding:4px 10px; font-size:0.75em; color:var(--secondary-text); transition:all 0.2s; }",
       ".hvac-toggle:hover { border-color:var(--evo-blue); color:var(--evo-blue); }",
       "",
@@ -757,11 +800,18 @@ class EvohomeZoneCard extends HTMLElement {
       ".weekly-schedule input[type=number] { width:5em; }",
       ".weekly-schedule button:disabled { opacity:0.5; cursor:default; }",
       ".weekly-schedule [role=alert] { color:var(--error-color, #b92525); }",
-      ".schedule-track { display:flex; height:8px; overflow:hidden; border-radius:4px; }",
-      ".schedule-segment { min-width:0; }",
+      ".schedule-track { display:flex; position:relative; min-height:24px; }",
+      ".schedule-segment { display:grid; grid-template-columns:minmax(0, 1fr); place-items:center; min-width:0; color:#111; font-size:0.85em; font-weight:600; }",
+      ".schedule-segment:first-child { border-radius:4px 0 0 4px; }",
+      ".schedule-segment:last-child { border-radius:0 4px 4px 0; }",
+      ".schedule-segment:only-child { border-radius:4px; }",
+      ".schedule-segment span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }",
+      ".schedule-segment:focus-visible { outline:2px solid var(--primary-text); z-index:1; }",
+      ".schedule-segment:is(:hover, :focus-visible)::after { content:attr(aria-label); position:absolute; inset-inline:0; bottom:100%; z-index:2; padding:3px; border-radius:4px; background:var(--primary-text); color:var(--card-bg); text-align:center; pointer-events:none; }",
       ".schedule-axis { display:flex; justify-content:space-between; color:var(--secondary-text); font-size:0.8em; margin-top:3px; }",
-      ".schedule-labels { display:flex; flex-wrap:wrap; gap:4px 10px; list-style:none; margin:8px 0; padding:0; }",
-      ".schedule-labels li { border-inline-start:3px solid; padding-inline-start:4px; }",
+      ".schedule-timeline { margin-bottom:8px; }",
+      "#schedule-copy-options { margin:8px 0 0; border:1px solid var(--divider); border-radius:8px; }",
+      ".schedule-copy-days { display:flex; flex-wrap:wrap; gap:4px 12px; margin-bottom:8px; }",
       "",
       "/* Override info */",
       ".override-info { border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:0.8em; }",
@@ -801,6 +851,8 @@ class EvohomeZoneCard extends HTMLElement {
       ".btn-permanent:hover { filter:brightness(1.1); }",
       ".btn-cancel { background:transparent; color:var(--evo-green); border:1.5px solid var(--evo-green); }",
       ".btn-cancel:hover { background:rgba(124,188,88,0.08); }",
+      ".btn-discard { background:transparent; color:var(--primary-text); border:1.5px solid var(--divider); }",
+      ".btn-discard:hover { border-color:var(--evo-blue); }",
       "",
       "/* Compact mode */",
       ".compact-row { display:flex; align-items:center; justify-content:space-between; cursor:pointer; }",
@@ -838,6 +890,15 @@ class EvohomeZoneCard extends HTMLElement {
     return html;
   }
 
+  _buildModeBadge(isOff, isPerm, isOver) {
+    if (isOff) return '<span class="mode-badge off">Off</span>';
+    var [mode, label, icon] = isPerm ? ["permanent", "Permanent", "lock-outline"]
+      : isOver ? ["override", "Override", "timer-outline"]
+        : ["schedule", "Schedule", "calendar-clock"];
+    return '<span class="mode-badge ' + mode + '" role="img" aria-label="' + label + '" title="' + label +
+      '"><ha-icon icon="mdi:' + icon + '" aria-hidden="true"></ha-icon></span>';
+  }
+
   _render() {
     var entity = this._getEntity();
 
@@ -855,6 +916,7 @@ class EvohomeZoneCard extends HTMLElement {
     var isTemp = s.setpointMode === "TemporaryOverride";
     var isPerm = s.setpointMode === "PermanentOverride";
     var isOff = s.hvacMode === "off";
+    var badgeHtml = this._buildModeBadge(isOff, isPerm, isOver);
     var hasFaults = s.activeFaults && s.activeFaults.length > 0;
 
     var effectiveTarget = this._getEffectiveTarget(s);
@@ -872,17 +934,6 @@ class EvohomeZoneCard extends HTMLElement {
 
     // Compact mode
     if (this._config.compact && !this._expanded && !this._dirty && !this._loading) {
-      var compactBadge;
-      if (isOff) {
-        compactBadge = '<span class="mode-badge off">Off</span>';
-      } else if (isPerm) {
-        compactBadge = '<span class="mode-badge permanent">Permanent</span>';
-      } else if (isOver) {
-        compactBadge = '<span class="mode-badge override">Override</span>';
-      } else {
-        compactBadge = '<span class="mode-badge schedule">Schedule</span>';
-      }
-
       var compCurrentStr = s.currentTemp !== null && s.currentTemp !== undefined
         ? s.currentTemp.toFixed(1) : "\u2014";
       var compTargetStr = displayTemp !== null && displayTemp !== undefined
@@ -908,7 +959,7 @@ class EvohomeZoneCard extends HTMLElement {
         '<div class="compact-row" id="compact-expand">',
         '<div class="compact-left">',
         '<span class="compact-name">' + compactFriendlyName + "</span>",
-        compactBadge,
+        badgeHtml,
         "</div>",
         '<div class="compact-temps">',
         '<span class="compact-current" style="' + compCurrentStyle + '">' + compCurrentStr + '<span class="unit">\u00B0C</span></span>',
@@ -924,18 +975,6 @@ class EvohomeZoneCard extends HTMLElement {
       var expandBtn = this.shadowRoot.getElementById("compact-expand");
       if (expandBtn) expandBtn.addEventListener("click", function () { self._toggleExpanded(); });
       return;
-    }
-
-    // Badge
-    var badgeHtml;
-    if (isOff) {
-      badgeHtml = '<span class="mode-badge off">Off</span>';
-    } else if (isPerm) {
-      badgeHtml = '<span class="mode-badge permanent">Permanent</span>';
-    } else if (isOver) {
-      badgeHtml = '<span class="mode-badge override">Override</span>';
-    } else {
-      badgeHtml = '<span class="mode-badge schedule">Schedule</span>';
     }
 
     // HVAC toggle
@@ -1061,11 +1100,13 @@ class EvohomeZoneCard extends HTMLElement {
 
     // Actions
     var actionsHtml;
+    var discardDraftButton = '<button class="btn btn-discard" id="discard-override-btn">Cancel</button>';
     if (isOver && this._dirty) {
       actionsHtml =
         '<div class="actions">' +
         '<button class="btn btn-cancel" id="cancel-btn">Back to Schedule</button>' +
         '<button class="btn btn-override" id="apply-btn">Update Override</button>' +
+        discardDraftButton +
         "</div>";
     } else if (isOver) {
       actionsHtml =
@@ -1077,6 +1118,7 @@ class EvohomeZoneCard extends HTMLElement {
         '<div class="actions">' +
         '<button class="btn btn-override" id="apply-btn">Override</button>' +
         '<button class="btn btn-permanent" id="perm-btn">Permanent</button>' +
+        discardDraftButton +
         "</div>";
     } else {
       actionsHtml = "";
@@ -1150,6 +1192,7 @@ class EvohomeZoneCard extends HTMLElement {
     var applyBtn = this.shadowRoot.getElementById("apply-btn");
     var permBtn = this.shadowRoot.getElementById("perm-btn");
     var cancelBtn = this.shadowRoot.getElementById("cancel-btn");
+    var discardOverrideBtn = this.shadowRoot.getElementById("discard-override-btn");
     var hvacBtn = this.shadowRoot.getElementById("hvac-toggle");
     var customDurBtn = this.shadowRoot.getElementById("custom-dur-btn");
     var customHoursEl = this.shadowRoot.getElementById("custom-hours");
@@ -1164,6 +1207,7 @@ class EvohomeZoneCard extends HTMLElement {
     if (applyBtn) applyBtn.addEventListener("click", function () { self._applyOverride(); });
     if (permBtn) permBtn.addEventListener("click", function () { self._applyPermanentOverride(); });
     if (cancelBtn) cancelBtn.addEventListener("click", function () { self._cancelOverride(); });
+    if (discardOverrideBtn) discardOverrideBtn.addEventListener("click", function () { self._discardOverrideDraft(); });
     if (hvacBtn) hvacBtn.addEventListener("click", function () { self._toggleHvac(); });
 
     if (customDurBtn) customDurBtn.addEventListener("click", function () { self._toggleCustomDuration(); });

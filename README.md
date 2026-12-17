@@ -11,7 +11,7 @@ Custom Lovelace cards for Honeywell Evohome:
 
 - Zone card:
   - Live zone temperature and target display
-  - Temporary override with quick/custom durations
+  - Temporary override with quick/custom durations and a **Cancel** button for unsaved edits
   - Permanent override and return-to-schedule controls
   - Optional HVAC on/off toggle
   - Optional compact row layout
@@ -122,7 +122,9 @@ compact: true
 schedule_entity: climate.living_room_tcc  # Replace with the actual companion entity ID
 ```
 
-Expand a room to see the selected day's schedule on a color-coded 24-hour timeline, including the previous day's temperature if it carries past midnight. Use the day dropdown and **Edit schedule** to set **1–6 temperature changes per day**, independently for all seven days. Times are local to the Evohome system, in 10-minute increments, and temperatures are in °C. **Save week** writes the schedule to Evohome, where it runs even when Home Assistant is offline. **Discard** leaves the controller's schedule unchanged. Saving a schedule does not clear an active override.
+Expand a room to see the selected day's schedule on a color-coded 24-hour timeline, with temperatures inside the bar. Hover over or focus a segment for its exact time range, including any carryover from the previous day.
+
+Use the day dropdown and **Edit schedule** to set **1–6 temperature changes per day**. Times are local to the Evohome system, in 10-minute increments, and temperatures are in °C. **Copy to other days** preselects all six other days; uncheck any you want to keep unchanged. Copying replaces only the selected days in the draft. **Save week** writes the schedule to Evohome, where it runs even when Home Assistant is offline. **Discard** leaves the controller's schedule unchanged. Saving a schedule does not clear an active override.
 
 ## Zone Card Full Config YAML
 

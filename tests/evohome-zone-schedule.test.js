@@ -60,9 +60,12 @@ describe("weekly zone schedules", () => {
     const segments = [...panel.querySelectorAll(".schedule-segment")];
     expect(segments.map((segment) => segment.style.flexGrow)).toEqual(["360", "960", "120"]);
     expect(new Set(segments.map((segment) => segment.style.background)).size).toBe(3);
-    expect([...panel.querySelectorAll("li")].map((label) => label.textContent)).toEqual([
-      "00:00 · 18°C (carryover)", "06:00 · 21°C", "22:00 · 15°C",
+    expect(segments.map((segment) => segment.textContent)).toEqual(["18°C", "21°C", "15°C"]);
+    expect(segments.map((segment) => segment.getAttribute("aria-label"))).toEqual([
+      "00:00–06:00: 18°C (carryover)", "06:00–22:00: 21°C", "22:00–24:00: 15°C",
     ]);
+    expect(panel.querySelector(".schedule-labels")).toBeNull();
+    expect(panel.querySelector(".schedule-axis").textContent).toBe("00:0012:0024:00");
 
     room.card.shadowRoot.querySelector(".header").click();
     expect(room.get("weekly-schedule")).toBeNull();
@@ -110,9 +113,9 @@ describe("weekly zone schedules", () => {
     }, room.target, false);
     await Promise.resolve();
     expect(room.get("weekly-schedule").textContent).toContain("Schedule saved.");
-    expect(room.get("weekly-schedule").textContent).toContain("06:00 · 22.5°C");
+    expect(room.get("schedule-segment-2").getAttribute("aria-label")).toBe("06:00–22:00: 22.5°C");
     other.day(0);
-    expect(other.get("weekly-schedule").textContent).toContain("06:00 · 21°C");
+    expect(other.get("schedule-segment-1").getAttribute("aria-label")).toBe("06:00–22:00: 21°C");
     expect(other.hass.callService).toHaveBeenCalledTimes(1);
   });
 
@@ -139,7 +142,7 @@ describe("weekly zone schedules", () => {
     expect(alert()).toContain("temperatures from 8 to 28");
     expect(room.hass.callService).toHaveBeenCalledTimes(1);
     room.click("schedule-discard");
-    expect(room.get("weekly-schedule").textContent).toContain("22:00 · 15°C");
+    expect(room.get("schedule-segment-2").textContent).toBe("15°C");
   });
 
   it("allows creation only after a confirmed missing schedule and retains a failed save", async () => {
@@ -170,7 +173,40 @@ describe("weekly zone schedules", () => {
     expect(room.get("schedule-temp-0").value).toBe("17");
     room.click("schedule-save");
     await Promise.resolve();
-    expect(room.get("weekly-schedule").textContent).toContain("00:00 · 17°C");
+    expect(room.get("schedule-segment-0").getAttribute("aria-label")).toBe("00:00–24:00: 17°C");
+  });
+
+  it("preselects all other days and copies independent drafts only to checked days", async () => {
+    const room = createRoom("living_room", { compact: false });
+    await Promise.resolve();
+    room.day(0);
+    room.click("schedule-edit");
+    room.set("schedule-temp-1", "24");
+    room.click("schedule-copy");
+    const choices = [...room.get("schedule-copy-options").querySelectorAll('input[type="checkbox"]')];
+    expect(choices.map((choice) => choice.dataset.copyDay)).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(choices.every((choice) => choice.checked)).toBe(true);
+    for (const choice of choices) choice.click();
+    expect(room.get("schedule-copy-apply").disabled).toBe(true);
+    choices[0].click();
+    choices[5].click();
+    room.click("schedule-copy-apply");
+    expect(room.get("schedule-copy-options").hidden).toBe(true);
+    expect(room.hass.callService).toHaveBeenCalledTimes(1);
+
+    room.day(1);
+    expect(room.get("schedule-temp-1").value).toBe("24");
+    room.set("schedule-temp-1", "25");
+    room.day(6);
+    expect(room.get("schedule-temp-1").value).toBe("24");
+    room.day(0);
+    expect(room.get("schedule-temp-1").value).toBe("24");
+    room.day(2);
+    expect(room.get("schedule-temp-1").value).toBe("16");
+    room.click("schedule-save");
+    const [, action, { schedule }] = room.hass.callService.mock.lastCall;
+    expect(action).toBe("set_schedule");
+    expect(schedule.map((day) => day.switchpoints[1].heat_setpoint)).toEqual([24, 25, 16, 16.5, 17, 17.5, 24]);
   });
 
   it("does not render a response for a room that is no longer configured", async () => {
