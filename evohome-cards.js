@@ -10,7 +10,14 @@
  *   show_accent_bar:  (optional) default true
  *   temp_pills:       (optional) default false - tinted background pills on temps
  *   compact:          (optional) default false - minimal status-only view
+ *   schedule_entity:  (optional) Evohome TCC climate entity for this same zone
  */
+const EVOHOME_SCHEDULE_DAYS = [
+  "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+];
+const EVOHOME_MAX_SWITCHPOINTS = 6;
+const EVOHOME_SCHEDULE_TIME = /^(?:[01]\d|2[0-3]):[0-5]0$/;
+
 class EvohomeZoneCard extends HTMLElement {
   constructor() {
     super();
@@ -36,6 +43,10 @@ class EvohomeZoneCard extends HTMLElement {
     if (!config.entity) {
       throw new Error("You must define an entity (climate.xxx)");
     }
+    if (config.schedule_entity != null &&
+        (typeof config.schedule_entity !== "string" || !/^climate\.[a-z0-9_]+$/.test(config.schedule_entity))) {
+      throw new Error("schedule_entity must be an Evohome TCC climate entity (climate.xxx)");
+    }
     this._config = {
       entity: config.entity,
       name: config.name || null,
@@ -45,6 +56,11 @@ class EvohomeZoneCard extends HTMLElement {
       show_accent_bar: config.show_accent_bar !== false,
       temp_pills: config.temp_pills === true,
       compact: config.compact === true,
+      schedule_entity: config.schedule_entity || null,
+    };
+    this._schedule = {
+      day: null, saved: null, draft: null, busy: null, error: "",
+      attempted: false, missing: false, notice: "",
     };
     this._localTemp = null;
     this._durationMins = 60;
@@ -410,7 +426,243 @@ class EvohomeZoneCard extends HTMLElement {
 
   _toggleExpanded() {
     this._expanded = !this._expanded;
+    if (this._expanded && !this._schedule.draft && !this._schedule.busy) {
+      this._schedule.attempted = false;
+    }
     this._render();
+  }
+
+  _scheduleToday() {
+    var timeZone = this._hass.config?.time_zone;
+    var weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone }).format();
+    return EVOHOME_SCHEDULE_DAYS.indexOf(weekday);
+  }
+
+  _scheduleLimits() {
+    var attrs = this._hass.states[this._config.schedule_entity]?.attributes;
+    // The schedule action always accepts Celsius and limits it to 5–35.
+    if (this._hass.config?.unit_system?.temperature === "\u00B0F") {
+      return { min: 5, max: 35 };
+    }
+    return { min: Math.max(5, attrs?.min_temp ?? 5), max: Math.min(35, attrs?.max_temp ?? 35) };
+  }
+
+  _validateSchedule(week, { min, max }) {
+    return week.map((points, day) => {
+      var name = EVOHOME_SCHEDULE_DAYS[day];
+      if (points.length < 1 || points.length > EVOHOME_MAX_SWITCHPOINTS) {
+        throw new Error(name + ": enter 1 to 6 change points.");
+      }
+      var times = new Set();
+      var switchpoints = points.map(({ time, temp }) => {
+        if (!EVOHOME_SCHEDULE_TIME.test(time)) {
+          throw new Error(name + ": enter times in 10-minute increments.");
+        }
+        if (times.has(time)) {
+          throw new Error(name + ": " + time + " is used more than once.");
+        }
+        times.add(time);
+        var value = Number(temp);
+        if (temp == null || String(temp).trim() === "" || !Number.isFinite(value) || value < min || value > max) {
+          throw new Error(name + ": enter temperatures from " + min + " to " + max + " \u00B0C.");
+        }
+        return { time_of_day: time, heat_setpoint: value };
+      });
+      switchpoints.sort((a, b) => a.time_of_day.localeCompare(b.time_of_day));
+      return { day_of_week: name, switchpoints };
+    });
+  }
+
+  _schedulePoints(days) {
+    return days.map(({ switchpoints }) => switchpoints.map(({ time_of_day, heat_setpoint }) =>
+      ({ time: time_of_day, temp: heat_setpoint })
+    ));
+  }
+
+  _decodeSchedule(days) {
+    if (!Array.isArray(days) || days.length !== EVOHOME_SCHEDULE_DAYS.length) {
+      throw new Error("The controller did not return a full week.");
+    }
+    var ordered = EVOHOME_SCHEDULE_DAYS.map((day) => {
+      var entry = days.find((item) => item?.day_of_week === day);
+      if (!Array.isArray(entry?.switchpoints) || entry.switchpoints.some((point) =>
+        typeof point?.time_of_day !== "string" || typeof point.heat_setpoint !== "number"
+      )) {
+        throw new Error("The controller returned an invalid schedule for " + day + ".");
+      }
+      return entry;
+    });
+    return this._schedulePoints(this._validateSchedule(this._schedulePoints(ordered), { min: 5, max: 35 }));
+  }
+
+  async _loadSchedule() {
+    var state = this._schedule;
+    if (state.busy || state.draft) return;
+    var target = { entity_id: this._config.schedule_entity };
+    state.attempted = true;
+    state.busy = "Loading schedule\u2026";
+    state.error = "";
+    state.notice = "";
+    state.missing = false;
+    state.day ??= this._scheduleToday();
+    this._renderSchedule();
+    try {
+      var result = await this._hass.callService("evohome_tcc", "get_schedule", {}, target, false, true);
+      state.saved = this._decodeSchedule(result?.response?.[target.entity_id]?.schedule);
+    } catch (error) {
+      var details = error?.error || error;
+      state.missing = details?.translation_domain === "evohome_tcc" && details.translation_key === "no_schedule";
+      if (state.missing) {
+        state.saved = null;
+      } else {
+        state.error = "Could not load the schedule: " + (details?.message || "Unknown error");
+      }
+    } finally {
+      state.busy = null;
+      if (state === this._schedule) this._renderSchedule();
+    }
+  }
+
+  async _saveSchedule() {
+    var state = this._schedule;
+    if (!state.draft || state.busy) return;
+    var schedule;
+    try {
+      schedule = this._validateSchedule(state.draft, this._scheduleLimits());
+    } catch (error) {
+      state.error = error.message;
+      this._renderSchedule();
+      return;
+    }
+    var target = { entity_id: this._config.schedule_entity };
+    state.busy = "Saving schedule\u2026";
+    state.error = "";
+    this._renderSchedule();
+    try {
+      await this._hass.callService("evohome_tcc", "set_schedule", { schedule }, target, false);
+      state.saved = this._schedulePoints(schedule);
+      state.draft = null;
+      state.missing = false;
+      state.notice = "Schedule saved.";
+    } catch (error) {
+      state.error = "Could not save the schedule: " + (error?.message || error?.error?.message || "Unknown error");
+    } finally {
+      state.busy = null;
+      if (state === this._schedule) this._renderSchedule();
+    }
+  }
+
+  _buildScheduleTimeline(week, day) {
+    var points = week[day];
+    if (points[0].time !== "00:00") {
+      var previous = week[(day + 6) % 7];
+      points = [{ time: "00:00", temp: previous[previous.length - 1].temp, carry: true }, ...points];
+    }
+    var minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+    var bars = "";
+    var labels = "";
+    points.forEach(({ time, temp, carry }, i) => {
+      var end = points[i + 1]?.time || "24:00";
+      var span = minutes(end) - minutes(time);
+      var color = this._tempColor(temp);
+      var label = time + " \u00B7 " + temp + "\u00B0C" + (carry ? " (carryover)" : "");
+      bars += '<div class="schedule-segment" style="flex:' + span + ';background:' + color +
+        '" title="' + time + "\u2013" + end + ": " + temp + '\u00B0C"></div>';
+      labels += '<li style="border-color:' + color + '">' + label + "</li>";
+    });
+    return '<div class="schedule-timeline" aria-hidden="true"><div class="schedule-track">' +
+      bars + '</div><div class="schedule-axis"><span>00:00</span><span>12:00</span><span>24:00</span></div></div>' +
+      '<ul class="schedule-labels" aria-label="Scheduled temperatures">' + labels + "</ul>";
+  }
+
+  _renderSchedule(focusId) {
+    var panel = this.shadowRoot.getElementById("weekly-schedule");
+    if (!panel) return;
+    var state = this._schedule;
+    var focused = this.shadowRoot.activeElement;
+    if (!focusId && panel.contains(focused)) focusId = focused.id;
+    var day = state.day;
+    var buttons = "";
+    var content = "";
+    var daySelect = "";
+    if (state.saved || state.draft) {
+      daySelect = '<label>Day <select id="schedule-day"' + (state.busy ? " disabled" : "") + ">" +
+        EVOHOME_SCHEDULE_DAYS.map((name, i) =>
+        '<option value="' + i + '"' + (day === i ? " selected" : "") + ">" + name + "</option>"
+      ).join("") + "</select></label>";
+    }
+    if (state.busy) {
+      content = '<p role="status">' + state.busy + "</p>";
+    } else if (state.draft) {
+      var points = state.draft[day];
+      var { min, max } = this._scheduleLimits();
+      content = '<p>Set 1 to 6 changes per day, in 10-minute increments.</p>';
+      points.forEach(({ time, temp }, i) => {
+        content += '<div class="schedule-edit-row"><label>Time <input type="time" step="600" ' +
+          'id="schedule-time-' + i + '" data-point="' + i + '" data-field="time" value="' + this._escapeHtml(time) +
+          '"></label><label>Temp (\u00B0C) <input type="number" step="any" min="' + min + '" max="' + max +
+          '" id="schedule-temp-' + i + '" data-point="' + i + '" data-field="temp" value="' + this._escapeHtml(temp) +
+          '"></label><button class="dur-btn" id="schedule-remove-' + i + '" data-remove="' + i +
+          '" aria-label="Remove change ' + (i + 1) + '"' + (points.length === 1 ? " disabled" : "") + '>Remove</button></div>';
+      });
+      buttons = '<button class="dur-btn" id="schedule-add"' +
+        (points.length >= EVOHOME_MAX_SWITCHPOINTS ? " disabled" : "") + '>Add change</button>' +
+        '<button class="dur-btn active" id="schedule-save">Save week</button>' +
+        '<button class="dur-btn" id="schedule-discard">Discard</button>';
+    } else {
+      if (state.saved) content = this._buildScheduleTimeline(state.saved, day);
+      if (state.missing) content = "<p>No weekly schedule is set for this room.</p>";
+      if ((state.saved && !state.error) || state.missing) {
+        buttons += '<button class="dur-btn" id="schedule-edit">' +
+          (state.missing ? "Create schedule" : "Edit schedule") + "</button>";
+      }
+      if (state.error) buttons += '<button class="dur-btn" id="schedule-retry">Retry</button>';
+    }
+    panel.innerHTML = '<div class="schedule-heading"><strong>Weekly schedule</strong>' + daySelect + "</div>" +
+      content + (state.error ? '<p role="alert">' + this._escapeHtml(state.error) + "</p>" : "") +
+      (state.notice ? '<p role="status">' + state.notice + "</p>" : "") +
+      '<div class="schedule-actions">' + buttons + "</div>";
+
+    panel.onchange = (event) => {
+      if (event.target.id !== "schedule-day") return;
+      state.day = Number(event.target.value);
+      state.notice = "";
+      this._renderSchedule();
+    };
+    panel.oninput = (event) => {
+      var { field, point } = event.target.dataset;
+      if (field && state.draft && !state.busy) {
+        state.draft[state.day][point][field] = event.target.value;
+      }
+    };
+    panel.onclick = (event) => {
+      var button = event.target.closest("button");
+      if (!button || state.busy) return;
+      if (button.id === "schedule-save") return this._saveSchedule();
+      if (button.id === "schedule-retry") return this._loadSchedule();
+      var nextFocus;
+      if (button.id === "schedule-edit") {
+        state.draft = state.saved
+          ? state.saved.map((points) => points.map((point) => ({ ...point })))
+          : EVOHOME_SCHEDULE_DAYS.map(() => [{ time: "00:00", temp: "" }]);
+        nextFocus = "schedule-time-0";
+      } else if (button.id === "schedule-discard") {
+        state.draft = null;
+        nextFocus = "schedule-edit";
+      } else if (button.id === "schedule-add") {
+        state.draft[state.day].push({ time: "", temp: "" });
+        nextFocus = "schedule-time-" + (state.draft[state.day].length - 1);
+      } else if (button.dataset.remove !== undefined) {
+        var points = state.draft[state.day];
+        var index = Number(button.dataset.remove);
+        points.splice(index, 1);
+        nextFocus = "schedule-time-" + Math.min(index, points.length - 1);
+      }
+      state.error = "";
+      state.notice = "";
+      this._renderSchedule(nextFocus);
+    };
+    if (focusId) this.shadowRoot.getElementById(focusId)?.focus();
   }
 
   _startCountdown() {
@@ -497,6 +749,19 @@ class EvohomeZoneCard extends HTMLElement {
       "/* Schedule line */",
       ".schedule-line { font-size:0.8em; color:var(--secondary-text); margin-bottom:12px; padding:0 2px; }",
       ".schedule-line span { color:var(--primary-text); font-weight:500; }",
+      ".weekly-schedule { border-top:1px solid var(--divider); margin-top:12px; padding-top:12px; font-size:0.9em; }",
+      ".schedule-heading, .schedule-actions, .schedule-edit-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }",
+      ".schedule-heading { justify-content:space-between; margin-bottom:8px; }",
+      ".schedule-edit-row { margin-bottom:8px; }",
+      ".weekly-schedule input, .weekly-schedule select { border:1px solid var(--divider); border-radius:8px; padding:4px; background:var(--card-bg); color:var(--primary-text); font:inherit; }",
+      ".weekly-schedule input[type=number] { width:5em; }",
+      ".weekly-schedule button:disabled { opacity:0.5; cursor:default; }",
+      ".weekly-schedule [role=alert] { color:var(--error-color, #b92525); }",
+      ".schedule-track { display:flex; height:8px; overflow:hidden; border-radius:4px; }",
+      ".schedule-segment { min-width:0; }",
+      ".schedule-axis { display:flex; justify-content:space-between; color:var(--secondary-text); font-size:0.8em; margin-top:3px; }",
+      ".schedule-labels { display:flex; flex-wrap:wrap; gap:4px 10px; list-style:none; margin:8px 0; padding:0; }",
+      ".schedule-labels li { border-inline-start:3px solid; padding-inline-start:4px; }",
       "",
       "/* Override info */",
       ".override-info { border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:0.8em; }",
@@ -863,11 +1128,19 @@ class EvohomeZoneCard extends HTMLElement {
       '<div class="' + controlsClass + '">',
       controlsInner,
       "</div>",
+      this._config.schedule_entity && (!this._config.compact || this._expanded)
+        ? '<section class="weekly-schedule" id="weekly-schedule" aria-label="Weekly schedule"></section>' : "",
       "</div>",
       "</ha-card>",
     ].join("\n");
 
+    var scheduleFocus = this.shadowRoot.activeElement?.closest(".weekly-schedule")
+      ? this.shadowRoot.activeElement.id : null;
     this.shadowRoot.innerHTML = html;
+    if (this.shadowRoot.getElementById("weekly-schedule")) {
+      this._renderSchedule(scheduleFocus);
+      if (!this._schedule.attempted) this._loadSchedule();
+    }
 
     // Bind events
     var self = this;

@@ -16,6 +16,7 @@ Custom Lovelace cards for Honeywell Evohome:
   - Optional HVAC on/off toggle
   - Optional compact row layout
   - Optional temperature color pills
+  - Optional weekly schedule editor with a color-coded daily timeline
 - Hot water card:
   - Current DHW temperature and schedule state display
   - Mode controls (`auto` / `on` / `off`)
@@ -110,6 +111,19 @@ entity: climate.living_room
 clear_override_entity: button.reset_living_room
 ```
 
+### Room schedules
+
+The built-in Evohome integration does not expose weekly schedule actions. To edit schedules, install and configure the [Evohome TCC companion integration](https://github.com/dvbit/ha-evohome-tcc) alongside it (see the companion's Home Assistant version requirements). On each card, set `schedule_entity` to the companion's **climate entity for the same physical room**. Keep `entity` pointed at the existing room entity so its status and override controls continue to work as before.
+
+```yaml
+type: custom:evohome-zone-card
+entity: climate.living_room
+compact: true
+schedule_entity: climate.living_room_tcc  # Replace with the actual companion entity ID
+```
+
+Expand a room to see the selected day's schedule on a color-coded 24-hour timeline, including the previous day's temperature if it carries past midnight. Use the day dropdown and **Edit schedule** to set **1–6 temperature changes per day**, independently for all seven days. Times are local to the Evohome system, in 10-minute increments, and temperatures are in °C. **Save week** writes the schedule to Evohome, where it runs even when Home Assistant is offline. **Discard** leaves the controller's schedule unchanged. Saving a schedule does not clear an active override.
+
 ## Zone Card Full Config YAML
 
 ```yaml
@@ -154,6 +168,7 @@ Reason for the `+1 minute` reapply:
 | `show_accent_bar` | No | `boolean` | `true` | Shows top accent bar color based on current temperature |
 | `temp_pills` | No | `boolean` | `false` | Uses tinted pill backgrounds for current/target temperatures |
 | `compact` | No | `boolean` | `false` | Starts in compact status-only view; click to expand, then click the header to collapse (unless editing or loading) |
+| `schedule_entity` | No | `string` | none | Evohome TCC climate entity for the same room; enables weekly schedule viewing and editing |
 
 ## Hot Water Card Config Options
 
