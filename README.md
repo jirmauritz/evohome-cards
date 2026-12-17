@@ -111,6 +111,8 @@ entity: climate.living_room
 clear_override_entity: button.reset_living_room
 ```
 
+While editing the target temperature, choose **Override** (or **Update Override**) for a temporary change, **Permanent** to set it indefinitely, or **Cancel** to discard the edit. **Back to Schedule** is available when an override is active and no edit is pending.
+
 ### Room schedules
 
 The built-in Evohome integration does not expose weekly schedule actions. To edit schedules, install and configure the [Evohome TCC companion integration](https://github.com/dvbit/ha-evohome-tcc) alongside it (see the companion's Home Assistant version requirements). On each card, set `schedule_entity` to the companion's **climate entity for the same physical room**. Keep `entity` pointed at the existing room entity so its status and override controls continue to work as before.

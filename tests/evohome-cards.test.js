@@ -344,7 +344,7 @@ describe("evohome-zone-card", () => {
     expect(card.getCardSize()).toBe(4);
   });
 
-  it.each(["FollowSchedule", "TemporaryOverride"])("discards unsaved temperature edits in %s without changing the active mode", (mode) => {
+  it.each(["FollowSchedule", "TemporaryOverride", "PermanentOverride"])("discards unsaved temperature edits in %s without changing the active mode", (mode) => {
     const state = makeState();
     state.attributes.status.setpoint_status.setpoint_mode = mode;
     const card = createCard(state, { entity: "climate.living_room", compact: true });
@@ -357,14 +357,34 @@ describe("evohome-zone-card", () => {
     hours.dispatchEvent(new Event("change"));
     expect(card.shadowRoot.querySelector(".target-temp-value").textContent).toBe("21.5°C");
     expect(card.shadowRoot.querySelector(".header.collapsible")).toBeNull();
+    expect([...card.shadowRoot.querySelectorAll(".actions button")].map((button) => button.textContent)).toEqual([
+      mode === "FollowSchedule" ? "Override" : "Update Override", "Permanent", "Cancel",
+    ]);
 
     get("discard-override-btn").click();
     expect(card._hass.callService).not.toHaveBeenCalled();
     expect(get("discard-override-btn")).toBeNull();
-    expect(Boolean(get("cancel-btn"))).toBe(mode === "TemporaryOverride");
+    expect(Boolean(get("cancel-btn"))).toBe(mode !== "FollowSchedule");
     expect(card.shadowRoot.querySelector(".target-temp-value").textContent).toBe("21.0°C");
     card.shadowRoot.querySelector(".header.collapsible").click();
     expect(get("compact-expand")).not.toBeNull();
+  });
+
+  it.each([
+    ["perm-btn", {}],
+    ["apply-btn", { duration: { hours: 1, minutes: 0 } }],
+  ])("applies an edited permanent setpoint using %s", (button, extraData) => {
+    const state = makeState();
+    state.attributes.status.setpoint_status.setpoint_mode = "PermanentOverride";
+    const card = createCard(state);
+    card.shadowRoot.getElementById("temp-down").click();
+    card.shadowRoot.getElementById(button).click();
+
+    expect(card._hass.callService).toHaveBeenCalledExactlyOnceWith("evohome", "set_zone_override", {
+      entity_id: "climate.living_room",
+      setpoint: 20.5,
+      ...extraData,
+    });
   });
 
   it.each([
@@ -614,9 +634,9 @@ describe("evohome-zone-card", () => {
     expect(overrideCard.shadowRoot.getElementById("perm-btn")).toBeNull();
 
     overrideCard._handleTempChange(0.5);
-    expect(overrideCard.shadowRoot.getElementById("cancel-btn")).not.toBeNull();
+    expect(overrideCard.shadowRoot.getElementById("cancel-btn")).toBeNull();
     expect(overrideCard.shadowRoot.getElementById("apply-btn")).not.toBeNull();
-    expect(overrideCard.shadowRoot.getElementById("perm-btn")).toBeNull();
+    expect(overrideCard.shadowRoot.getElementById("perm-btn")).not.toBeNull();
   });
 
   it("clamps custom duration to valid bounds", () => {

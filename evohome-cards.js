@@ -1100,25 +1100,17 @@ class EvohomeZoneCard extends HTMLElement {
 
     // Actions
     var actionsHtml;
-    var discardDraftButton = '<button class="btn btn-discard" id="discard-override-btn">Cancel</button>';
-    if (isOver && this._dirty) {
+    if (this._dirty) {
       actionsHtml =
         '<div class="actions">' +
-        '<button class="btn btn-cancel" id="cancel-btn">Back to Schedule</button>' +
-        '<button class="btn btn-override" id="apply-btn">Update Override</button>' +
-        discardDraftButton +
+        '<button class="btn btn-override" id="apply-btn">' + (isOver ? "Update Override" : "Override") + '</button>' +
+        '<button class="btn btn-permanent" id="perm-btn">Permanent</button>' +
+        '<button class="btn btn-discard" id="discard-override-btn">Cancel</button>' +
         "</div>";
     } else if (isOver) {
       actionsHtml =
         '<div class="actions">' +
         '<button class="btn btn-cancel" id="cancel-btn">Back to Schedule</button>' +
-        "</div>";
-    } else if (this._dirty) {
-      actionsHtml =
-        '<div class="actions">' +
-        '<button class="btn btn-override" id="apply-btn">Override</button>' +
-        '<button class="btn btn-permanent" id="perm-btn">Permanent</button>' +
-        discardDraftButton +
         "</div>";
     } else {
       actionsHtml = "";
