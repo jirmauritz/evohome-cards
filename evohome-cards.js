@@ -1830,17 +1830,25 @@ const EVOHOME_HISTORY_COLORS = [
   "#1b9cec", "#e76f00", "#20a475", "#a366e8", "#e35276", "#9d8500", "#00a4ac", "#bc614a",
 ];
 
-function evohomeTemperaturePoints(records, start, end) {
+function evohomeTemperaturePoints(records, start, end, sensor, sensorUnit, chartUnit) {
   const points = [];
   for (const record of records) {
     const time = typeof record.lu === "number" ? record.lu * 1000 : Date.parse(record.last_updated);
     if (!Number.isFinite(time) || time > end) continue;
 
-    const value = (record.a ?? record.attributes)?.current_temperature;
-    const temperature = typeof value === "number" || (typeof value === "string" && value.trim())
+    const attributes = record.a ?? record.attributes;
+    const state = record.s ?? record.state;
+    const value = sensor ? state : attributes?.current_temperature;
+    let temperature = typeof value === "number" || (typeof value === "string" && value.trim())
       ? Number(value) : NaN;
-    const mode = record.s ?? record.state;
-    points.push([time, Number.isFinite(temperature) && mode !== "unknown" && mode !== "unavailable"
+    const unit = sensor ? attributes?.unit_of_measurement ?? sensorUnit ?? chartUnit : chartUnit;
+    if (unit !== chartUnit) {
+      if (unit === "\u00B0F") temperature = (temperature - 32) * 5 / 9;
+      else if (unit === "K") temperature -= 273.15;
+      else if (unit !== "\u00B0C") temperature = NaN;
+      if (chartUnit === "\u00B0F") temperature = temperature * 9 / 5 + 32;
+    }
+    points.push([time, Number.isFinite(temperature) && state !== "unknown" && state !== "unavailable"
       ? temperature : null]);
   }
   points.sort((a, b) => a[0] - b[0]);
@@ -1863,8 +1871,8 @@ class EvohomeTemperatureHistoryCard extends HTMLElement {
 
   setConfig(config) {
     if (!Array.isArray(config.entities) || !config.entities.length ||
-        !config.entities.every(entity => typeof entity === "string" && /^climate\.[a-z0-9_]+$/.test(entity))) {
-      throw new Error("entities must list one or more room climate entities (climate.xxx)");
+        !config.entities.every(entity => typeof entity === "string" && /^(?:sensor|climate)\.[a-z0-9_]+$/.test(entity))) {
+      throw new Error("entities must list one or more temperature sensors (sensor.xxx) or room climate entities (climate.xxx)");
     }
     this._entities = [...new Set(config.entities)];
     this._history = null;
@@ -1922,7 +1930,7 @@ class EvohomeTemperatureHistoryCard extends HTMLElement {
     this._render();
   }
 
-  _chart(series, start, end) {
+  _chart(series, start, end, unit) {
     let min = Infinity;
     let max = -Infinity;
     for (const { points } of series) {
@@ -1940,7 +1948,6 @@ class EvohomeTemperatureHistoryCard extends HTMLElement {
     const left = 44, right = 412, top = 14, bottom = 164;
     const x = time => (left + (time - start) / (end - start) * (right - left)).toFixed(2);
     const y = value => (bottom - (value - low) / (high - low) * (bottom - top)).toFixed(2);
-    const unit = this._hass.config?.unit_system?.temperature === "\u00B0F" ? "\u00B0F" : "\u00B0C";
     const timeFormat = new Intl.DateTimeFormat(undefined, {
       hour: "numeric", minute: "2-digit", timeZone: this._hass.config?.time_zone,
     });
@@ -1973,9 +1980,12 @@ class EvohomeTemperatureHistoryCard extends HTMLElement {
   }
 
   _render() {
+    const unit = this._hass?.config?.unit_system?.temperature === "\u00B0F" ? "\u00B0F" : "\u00B0C";
     const series = this._history ? this._entities.map((entity, index) => {
       const { history, start, end } = this._history;
-      const points = evohomeTemperaturePoints(history[entity] ?? [], start, end);
+      const sensor = entity.startsWith("sensor.");
+      const sensorUnit = sensor ? this._hass.states[entity]?.attributes?.unit_of_measurement : undefined;
+      const points = evohomeTemperaturePoints(history[entity] ?? [], start, end, sensor, sensorUnit, unit);
       return {
         entity, points, available: points.some(([, value]) => value !== null),
         color: EVOHOME_HISTORY_COLORS[index] ?? `hsl(${Math.round(index * 137.508) % 360}, 70%, 48%)`,
@@ -2004,7 +2014,7 @@ class EvohomeTemperatureHistoryCard extends HTMLElement {
       <ha-card>
         <h2>Room temperatures &middot; Last 24 hours</h2>
         ${message ? `<p role="status">${message}</p>` : ""}
-        ${hasData ? this._chart(series, this._history.start, this._history.end) : ""}
+        ${hasData ? this._chart(series, this._history.start, this._history.end, unit) : ""}
         ${series.length ? '<ul aria-label="Rooms"></ul>' : ""}
       </ha-card>`;
 

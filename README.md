@@ -179,13 +179,13 @@ Reason for the `+1 minute` reapply:
 
 ## Room Temperature History Card YAML
 
-Add this card below the room settings in your dashboard (as the last card in the same `vertical-stack`, if you use one). List the same main `climate` entities used by your zone cards, one per room:
+Add this card below the room settings in your dashboard. List one entity per room: use a dedicated `sensor` if that's where Home Assistant records the temperature, or a `climate` entity that records `current_temperature`. You can mix both types:
 
 ```yaml
 type: custom:evohome-temperature-history-card
 entities:
-  - climate.living_room
-  - climate.kitchen
+  - sensor.living_room_temperature
+  - sensor.kitchen_temperature
   - climate.bedroom
 ```
 

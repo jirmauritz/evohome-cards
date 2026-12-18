@@ -88,6 +88,26 @@ describe("evohome-temperature-history-card", () => {
       .toMatch(/^M44\.00,[\d.]+ H136\.00 M228\.00,[\d.]+ H412\.00$/);
   });
 
+  it("plots numeric sensor states alongside climate attributes, using a common unit", async () => {
+    const diningRoom = "sensor.jidelna_jidelna_temperature";
+    const callWS = vi.fn().mockResolvedValue({
+      [livingRoom]: [record(start, 20)],
+      [diningRoom]: [
+        { lu: Date.parse(start) / 1000, s: "68", a: { unit_of_measurement: "\u00B0F" } },
+        { lu: Date.parse("2026-12-17T16:00:00Z") / 1000, s: "unavailable" },
+        { last_updated: "2026-12-17T22:00:00Z", state: "21", attributes: { unit_of_measurement: "\u00B0C" } },
+      ],
+    });
+    const { shadowRoot } = createCard(callWS, [livingRoom, diningRoom]);
+    await Promise.resolve();
+
+    expect(callWS.mock.lastCall[0].entity_ids).toEqual([livingRoom, diningRoom]);
+    const [climateLine, sensorLine] = [...shadowRoot.querySelectorAll(".series")].map(line => line.getAttribute("d"));
+    const [firstPoint] = climateLine.split(" ");
+    expect(firstPoint).toBe("M44.00,126.50"); // 20°C and 68°F plot at the same height.
+    expect(sensorLine).toBe(`${firstPoint} H136.00 M228.00,51.50 H412.00`);
+  });
+
   it("refreshes the rolling window and stops requesting after removal", async () => {
     const callWS = vi.fn().mockResolvedValue({});
     const card = createCard(callWS);
