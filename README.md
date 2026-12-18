@@ -3,6 +3,7 @@
 Custom Lovelace cards for Honeywell Evohome:
 - `custom:evohome-zone-card` for climate zones
 - `custom:evohome-hot-water-card` for domestic hot water (DHW)
+- `custom:evohome-temperature-history-card` for a shared 24-hour room temperature chart
 
 > [!NOTE]
 > This repo was vibecoded.
@@ -175,6 +176,20 @@ Reason for the `+1 minute` reapply:
 | `temp_pills` | No | `boolean` | `false` | Uses tinted pill backgrounds for current/target temperatures |
 | `compact` | No | `boolean` | `false` | Starts in compact status-only view; click to expand, then click the header to collapse (unless editing or loading) |
 | `schedule_entity` | No | `string` | none | Evohome TCC climate entity for the same room; enables weekly schedule viewing and editing |
+
+## Room Temperature History Card YAML
+
+Add this card below the room settings in your dashboard (as the last card in the same `vertical-stack`, if you use one). List the same main `climate` entities used by your zone cards, one per room:
+
+```yaml
+type: custom:evohome-temperature-history-card
+entities:
+  - climate.living_room
+  - climate.kitchen
+  - climate.bedroom
+```
+
+The chart plots each room's measured temperature (not its target) in a different color over the last 24 hours and refreshes every five minutes. It uses Home Assistant Recorder history, so rooms excluded from Recorder or without a recorded temperature show as having no data.
 
 ## Hot Water Card Config Options
 

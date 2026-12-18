@@ -1824,6 +1824,211 @@ if (!customElements.get("evohome-hot-water-card")) {
   customElements.define("evohome-hot-water-card", EvohomeHotWaterCard);
 }
 
+const EVOHOME_HISTORY_WINDOW = 24 * 60 * 60 * 1000;
+const EVOHOME_HISTORY_REFRESH = 5 * 60 * 1000;
+const EVOHOME_HISTORY_COLORS = [
+  "#1b9cec", "#e76f00", "#20a475", "#a366e8", "#e35276", "#9d8500", "#00a4ac", "#bc614a",
+];
+
+function evohomeTemperaturePoints(records, start, end) {
+  const points = [];
+  for (const record of records) {
+    const time = typeof record.lu === "number" ? record.lu * 1000 : Date.parse(record.last_updated);
+    if (!Number.isFinite(time) || time > end) continue;
+
+    const value = (record.a ?? record.attributes)?.current_temperature;
+    const temperature = typeof value === "number" || (typeof value === "string" && value.trim())
+      ? Number(value) : NaN;
+    const mode = record.s ?? record.state;
+    points.push([time, Number.isFinite(temperature) && mode !== "unknown" && mode !== "unavailable"
+      ? temperature : null]);
+  }
+  points.sort((a, b) => a[0] - b[0]);
+  // Keep only the most recent carry-in value if the server returns older timestamps.
+  const firstAfterStart = points.findIndex(([time]) => time > start);
+  const visible = points.slice(firstAfterStart === -1 ? -1 : Math.max(0, firstAfterStart - 1));
+  if (visible.length) visible[0][0] = Math.max(start, visible[0][0]);
+  return visible;
+}
+
+class EvohomeTemperatureHistoryCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+  }
+
+  static getStubConfig() {
+    return { entities: ["climate.living_room"] };
+  }
+
+  setConfig(config) {
+    if (!Array.isArray(config.entities) || !config.entities.length ||
+        !config.entities.every(entity => typeof entity === "string" && /^climate\.[a-z0-9_]+$/.test(entity))) {
+      throw new Error("entities must list one or more room climate entities (climate.xxx)");
+    }
+    this._entities = [...new Set(config.entities)];
+    this._history = null;
+    this._request = null;
+    this._error = false;
+    this._render();
+    this._refresh();
+  }
+
+  set hass(hass) {
+    const canFetch = this._hass?.callWS;
+    this._hass = hass;
+    if (!canFetch) this._refresh();
+  }
+
+  connectedCallback() {
+    this._refresh();
+    this._timer = setInterval(() => this._refresh(), EVOHOME_HISTORY_REFRESH);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    this._request = null;
+  }
+
+  async _refresh() {
+    if (!this.isConnected || !this._entities || !this._hass?.callWS || this._request) return;
+    const request = this._request = {};
+    const end = Date.now();
+    const start = end - EVOHOME_HISTORY_WINDOW;
+    try {
+      const history = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
+        entity_ids: this._entities,
+        include_start_time_state: true,
+        // A temperature change need not change the climate entity's HVAC state.
+        significant_changes_only: false,
+        minimal_response: false,
+        no_attributes: false,
+      });
+      if (this._request !== request) return;
+      if (!history || typeof history !== "object" || Array.isArray(history)) {
+        throw new Error("Unexpected Home Assistant history response");
+      }
+      this._history = { start, end, history };
+      this._error = false;
+    } catch (error) {
+      if (this._request !== request) return;
+      this._error = true;
+      console.error("Evohome: could not load room temperature history", error);
+    }
+    this._request = null;
+    this._render();
+  }
+
+  _chart(series, start, end) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const { points } of series) {
+      for (const [, value] of points) {
+        if (value === null) continue;
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+      }
+    }
+    const step = Math.max(0.5, Math.ceil((max - min) / 2.5) / 2);
+    const lowTick = Math.floor(min / step) - 1;
+    const highTick = Math.ceil(max / step) + 1;
+    const low = lowTick * step;
+    const high = highTick * step;
+    const left = 44, right = 412, top = 14, bottom = 164;
+    const x = time => (left + (time - start) / (end - start) * (right - left)).toFixed(2);
+    const y = value => (bottom - (value - low) / (high - low) * (bottom - top)).toFixed(2);
+    const unit = this._hass.config?.unit_system?.temperature === "\u00B0F" ? "\u00B0F" : "\u00B0C";
+    const timeFormat = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric", minute: "2-digit", timeZone: this._hass.config?.time_zone,
+    });
+
+    const ticks = [];
+    for (let i = 0; i <= highTick - lowTick; i++) {
+      const value = (lowTick + i) * step;
+      ticks.push(`<path class="grid" d="M${left},${y(value)}H${right}"/>
+        <text x="${left - 6}" y="${y(value)}" text-anchor="end" dominant-baseline="middle">${value}</text>`);
+    }
+    for (let i = 0; i <= 4; i++) {
+      const time = start + (end - start) * i / 4;
+      ticks.push(`<text x="${x(time)}" y="${bottom + 21}" text-anchor="middle">${timeFormat.format(time)}</text>`);
+    }
+    const lines = series.map(({ color, points }, index) => {
+      let previous = null;
+      const path = [];
+      for (const [time, value] of points) {
+        if (value === previous) continue;
+        if (previous !== null) path.push(`H${x(time)}`);
+        if (value !== null) path.push(previous === null ? `M${x(time)},${y(value)}` : `V${y(value)}`);
+        previous = value;
+      }
+      if (previous !== null) path.push(`H${x(end)}`);
+      return path.length ? `<path class="series" data-room="${index}" stroke="${color}" d="${path.join(" ")}"/>` : "";
+    });
+    return `<svg viewBox="0 0 456 192" role="img" aria-label="Room temperatures over the last 24 hours">
+      <text x="10" y="12">${unit}</text>${ticks.join("")}${lines.join("")}
+    </svg>`;
+  }
+
+  _render() {
+    const series = this._history ? this._entities.map((entity, index) => {
+      const { history, start, end } = this._history;
+      const points = evohomeTemperaturePoints(history[entity] ?? [], start, end);
+      return {
+        entity, points, available: points.some(([, value]) => value !== null),
+        color: EVOHOME_HISTORY_COLORS[index] ?? `hsl(${Math.round(index * 137.508) % 360}, 70%, 48%)`,
+      };
+    }) : [];
+    const hasData = series.some(room => room.available);
+    const message = this._error
+      ? (hasData ? "Could not refresh temperature history. Showing the last loaded data."
+        : "Could not load temperature history from Home Assistant. Check that History and Recorder are enabled.")
+      : !this._history ? "Loading temperature history\u2026"
+        : !hasData ? "No room temperatures recorded in the last 24 hours." : "";
+    this.shadowRoot.innerHTML = `
+      <style>
+        ha-card { display: block; padding: 16px; }
+        h2 { font-size: 16px; margin: 0 0 8px; }
+        p { color: var(--secondary-text-color); margin: 8px 0; }
+        svg { display: block; width: 100%; }
+        svg text { fill: var(--secondary-text-color, #666); font-size: 12px; }
+        .grid { stroke: var(--divider-color, #ddd); }
+        .series { fill: none; stroke-width: 2; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+        ul { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 8px 0 0; padding: 0; }
+        li { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+        li span { width: 14px; height: 3px; border-radius: 2px; flex: none; }
+        .missing { color: var(--secondary-text-color); }
+      </style>
+      <ha-card>
+        <h2>Room temperatures &middot; Last 24 hours</h2>
+        ${message ? `<p role="status">${message}</p>` : ""}
+        ${hasData ? this._chart(series, this._history.start, this._history.end) : ""}
+        ${series.length ? '<ul aria-label="Rooms"></ul>' : ""}
+      </ha-card>`;
+
+    const legend = this.shadowRoot.querySelector("ul");
+    for (const { entity, available, color } of series) {
+      const room = document.createElement("li");
+      const swatch = document.createElement("span");
+      const name = this._hass.states[entity]?.attributes?.friendly_name ?? entity;
+      if (available) swatch.style.backgroundColor = color;
+      else room.className = "missing";
+      room.append(swatch, available ? name : `${name} (no data)`);
+      legend.append(room);
+    }
+  }
+
+  getCardSize() {
+    return 4;
+  }
+}
+
+if (!customElements.get("evohome-temperature-history-card")) {
+  customElements.define("evohome-temperature-history-card", EvohomeTemperatureHistoryCard);
+}
+
 window.customCards = window.customCards || [];
 window.customCards.push({
   type: "evohome-zone-card",
@@ -1834,4 +2039,9 @@ window.customCards.push({
   type: "evohome-hot-water-card",
   name: "Evohome Hot Water Card",
   description: "Custom card for Honeywell Evohome domestic hot water control and schedule status.",
+});
+window.customCards.push({
+  type: "evohome-temperature-history-card",
+  name: "Evohome Temperature History Card",
+  description: "One chart of recorded temperatures across Evohome rooms for the last 24 hours.",
 });
